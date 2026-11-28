@@ -13,7 +13,7 @@ being released. Add the section for a version **before** pushing the `Release: x
 
 A release fails with "Could not find an entry for … in the CHANGELOG" when the section is missing.
 
-## Unreleased
+## 1.2.32
 
 ### Changed
 
@@ -31,3 +31,12 @@ A release fails with "Could not find an entry for … in the CHANGELOG" when the
   with the `release` input on) creates the GitHub Release and publishes
   `AstroBotPC-AstroHybrid-x.y.z-Windows-x64.zip` and `AstroBotPC-AstroHybrid-x.y.z-Linux-x64.tar.gz`, each with
   its `.sha256`.
+- The release jobs take the Windows runtime from this repository's newest Windows package, or, when it has none
+  of its own, from the upstream project's newest one, so a fork publishes a complete package; the `Source/`
+  check still refuses a runtime that does not match the commit, and `windows_runtime_repo` names another
+  repository by hand.
+
+### Fixed
+
+- Carries the upstream 1.2.31 fixes: vSync no longer swings between 60 and 40 fps, and hold-to-tilt works with
+  motion controls off.
