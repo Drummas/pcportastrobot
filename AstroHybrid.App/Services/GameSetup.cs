@@ -477,6 +477,95 @@ namespace AstroHybrid.App.Services
             return aliases;
         }
 
+        // app0 is made of junctions (or directory symbolic links) into the dump, and a link stores an absolute
+        // target: renaming the folder the dump sits in, which renaming the whole AstroHybrid folder does to
+        // everything below it, leaves every link pointing at the old name and the game stops at start with
+        // "param.json or param.sfo not found" (#44). Point the dangling links at the dump where it is now and
+        // rewrite the alias lines that moved with it. Returns how many entries were repaired; 0 when app0 needs
+        // nothing, so a renamed folder keeps working without the repair dialog.
+        public int RepairApp0Links(string? dump)
+        {
+            var app0 = Path.Combine(_runHybrid, "app0");
+            if (!Directory.Exists(app0)) return 0;
+            // Where a link may point: the dump the player picked, or the setup files a ZArchive was unpacked into.
+            var roots = DumpRoots(dump).ToList();
+            if (roots.Count == 0) return 0;
+
+            var repaired = 0;
+            foreach (var link in new DirectoryInfo(app0).GetDirectories())
+            {
+                if ((link.Attributes & FileAttributes.ReparsePoint) == 0) continue;
+                // Directory.Exists is false for a link whose target is gone; CanOpen catches the ones it still
+                // reports as present.
+                if (Directory.Exists(link.FullName) && CanOpen(link.FullName)) continue;
+                var target = roots.Select(root => Path.Combine(root, link.Name)).FirstOrDefault(Directory.Exists);
+                if (target == null) continue;
+                try
+                {
+                    // Removes the link itself, never what it pointed at.
+                    Directory.Delete(link.FullName, false);
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                {
+                    continue;
+                }
+                if (MakeDirectoryLink(link.FullName, target)) repaired++;
+            }
+
+            var aliasesFile = Path.Combine(_runHybrid, App0AliasesFile);
+            if (File.Exists(aliasesFile))
+            {
+                var aliases = ReadApp0Aliases(_runHybrid);
+                var moved = aliases
+                    .Where(alias => !Directory.Exists(alias.Value))
+                    .Select(alias => (alias.Key,
+                        Target: roots.Select(root => Path.Combine(root, alias.Key)).FirstOrDefault(Directory.Exists)))
+                    .Where(alias => alias.Target != null)
+                    .ToList();
+                if (moved.Count > 0)
+                {
+                    foreach (var alias in moved) aliases[alias.Key] = alias.Target!;
+                    File.WriteAllText(aliasesFile, string.Join(";", aliases.Select(a => $"/app0/{a.Key}={a.Value}")));
+                    repaired += moved.Count;
+                }
+            }
+
+            return repaired;
+        }
+
+        // Folders a link in app0 can point into: the dump itself, or the setup files a ZArchive was unpacked into.
+        private IEnumerable<string> DumpRoots(string? dump)
+        {
+            if (!string.IsNullOrWhiteSpace(dump) && Directory.Exists(dump)) yield return Path.GetFullPath(dump);
+            var archiveSource = Path.Combine(_root, "Build", "ZarSource");
+            if (Directory.Exists(archiveSource)) yield return archiveSource;
+        }
+
+        private static bool MakeDirectoryLink(string link, string target)
+        {
+            var parent = Path.GetDirectoryName(link) ?? ".";
+            var (code, _) = RunProcess("cmd.exe", $"/c mklink /J \"{link}\" \"{target}\"", parent);
+            if (code == 0) return true;
+            // Junctions need a local NTFS drive; a directory symbolic link also reaches a network drive.
+            var (linkCode, _) = RunProcess("cmd.exe", $"/c mklink /D \"{link}\" \"{target}\"", parent);
+            return linkCode == 0;
+        }
+
+        private static bool CanOpen(string directory)
+        {
+            try
+            {
+                // Listing a junction whose target is gone throws; Directory.Exists does not notice it.
+                using var entries = Directory.EnumerateFileSystemEntries(directory).GetEnumerator();
+                entries.MoveNext();
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+
         private void BuildApp0(string dump, string app0, Action<string> log, string? archiveSource = null)
         {
             if (archiveSource != null && IsUnderDirectory(archiveSource, app0))

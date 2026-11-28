@@ -472,6 +472,20 @@ namespace AstroHybrid.App.ViewModels
             {
                 return true; // never block a launch because the check itself failed
             }
+            if (problem != null)
+            {
+                // Renaming the folder the installation sits in leaves app0's links pointing at the old name.
+                // When the dump is still where the settings say, point them at it instead of asking to repair.
+                try
+                {
+                    if (new GameSetup(_rootDirectory).RepairApp0Links(Settings.GameDumpPath) > 0)
+                        problem = GameSetup.DescribeBrokenGameLink(System.IO.Path.Combine(_rootDirectory, "Build", "RunHybrid"));
+                }
+                catch
+                {
+                    // Then the dialog below offers the repair, as before.
+                }
+            }
             if (problem == null)
                 return true;
 

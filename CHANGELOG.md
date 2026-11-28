@@ -13,6 +13,24 @@ being released. Add the section for a version **before** pushing the `Release: x
 
 A release fails with "Could not find an entry for … in the CHANGELOG" when the section is missing.
 
+## 1.2.33
+
+### Fixed
+
+- Renaming the AstroHybrid folder no longer breaks an installed game. `Build/RunHybrid/app0` is made of
+  junctions, which store an absolute target, so after a rename they still pointed at the old folder name and the
+  game stopped with "param.json or param.sfo not found". Every start now points the links, and the `app0` alias
+  lines that moved with them, at the dump where it is now, before the launcher's own check falls back to the
+  repair dialog.
+- A settings file written before the rename still loads: a stored absolute path whose folders no longer exist is
+  looked for again below the current folder, so the installation path, the dump path and the installation
+  manifest keep working when the folder above them is renamed. A path that really is missing (an unplugged
+  drive, a deleted dump) is still reported as missing.
+- The dump path in `Build/astrohybrid-settings.json` is stored relative to the folder like every other path when
+  the dump sits inside it (1.2.32 kept it absolute); an absolute path that RecompLauncher writes still loads.
+- The Linux launcher's settings apply the same renamed-path lookup, so a moved or renamed install keeps its
+  dump there too.
+
 ## 1.2.32
 
 ### Changed

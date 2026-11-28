@@ -57,6 +57,17 @@ namespace AstroHybrid.App.Services
 
             // Build environment variables from settings
             var launchSettings = new SettingsManager(_rootDirectory).Load();
+
+            // The folder may have been renamed since the last setup, which leaves app0's links pointing at the old
+            // name. Point them at the dump again before the game starts (#44); --play has no dialog to repair in.
+            try
+            {
+                new GameSetup(_rootDirectory).RepairApp0Links(launchSettings.GameDumpPath);
+            }
+            catch
+            {
+                // The link check before Play reports anything that still needs the player.
+            }
             var selectedGpuName = hardware?.SelectedGpu?.Name;
             var envVars = await Task.Run(() => BuildEnvironmentVariables(launchSettings, selectedGpuName));
 
