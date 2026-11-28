@@ -480,75 +480,281 @@ namespace AstroHybrid.App.Services
         // app0 is made of junctions (or directory symbolic links) into the dump, and a link stores an absolute
         // target: renaming the folder the dump sits in, which renaming the whole AstroHybrid folder does to
         // everything below it, leaves every link pointing at the old name and the game stops at start with
-        // "param.json or param.sfo not found" (#44). Point the dangling links at the dump where it is now and
-        // rewrite the alias lines that moved with it. Returns how many entries were repaired; 0 when app0 needs
-        // nothing, so a renamed folder keeps working without the repair dialog.
-        public int RepairApp0Links(string? dump)
+        // "param.json or param.sfo not found" (#44). Point the broken links at the dump where it is now and rewrite
+        // the alias lines that moved with it.
+        //
+        // The dump is looked for in the path the settings store, in the folder the links and the alias file still
+        // name (a link keeps the absolute path it was made with), and by a short scan of the AstroHybrid folder, so
+        // a rename the stored path cannot be healed from is repaired instead of asking the player to pick the
+        // folder again. foundDump is the dump that was found when it is not the one passed in, so the caller can
+        // keep it in the settings. Returns how many entries were repaired.
+        public int RepairApp0Links(string? dump) => RepairApp0Links(dump, out _);
+
+        public int RepairApp0Links(string? dump, out string? foundDump)
         {
+            foundDump = null;
             var app0 = Path.Combine(_runHybrid, "app0");
             if (!Directory.Exists(app0)) return 0;
-            // Where a link may point: the dump the player picked, or the setup files a ZArchive was unpacked into.
-            var roots = DumpRoots(dump).ToList();
-            if (roots.Count == 0) return 0;
+
+            var links = ReadApp0Links(app0);
+            var aliases = ReadApp0Aliases(_runHybrid);
+            // Every name app0 has to hold: one link or one alias line for each folder of the dump.
+            var names = links.Select(link => link.Name).Concat(aliases.Keys).ToList();
+            if (names.Count == 0) return 0;
+
+            var broken = links.Where(link => !link.Usable).ToList();
+            var movedAliases = aliases.Where(alias => !Directory.Exists(alias.Value)).ToList();
+            var archiveSource = Path.Combine(_root, "Build", "ZarSource");
+            var found = ChooseDump(CandidateDumpRoots(dump, links, aliases), names);
+            // A dump found elsewhere is worth reporting even when every link still works: the settings then name it.
+            if (found != null && !SamePath(dump, found) && !SamePath(found, archiveSource)) foundDump = found;
+
+            if (found == null || (broken.Count == 0 && movedAliases.Count == 0)) return 0;
 
             var repaired = 0;
-            foreach (var link in new DirectoryInfo(app0).GetDirectories())
+            foreach (var link in broken)
             {
-                if ((link.Attributes & FileAttributes.ReparsePoint) == 0) continue;
-                // Directory.Exists is false for a link whose target is gone; CanOpen catches the ones it still
-                // reports as present.
-                if (Directory.Exists(link.FullName) && CanOpen(link.FullName)) continue;
-                var target = roots.Select(root => Path.Combine(root, link.Name)).FirstOrDefault(Directory.Exists);
-                if (target == null) continue;
+                var path = Path.Combine(app0, link.Name);
+                var target = Path.Combine(found, link.Name);
+                if (!Directory.Exists(target)) continue;
                 try
                 {
                     // Removes the link itself, never what it pointed at.
-                    Directory.Delete(link.FullName, false);
+                    Directory.Delete(path, false);
                 }
                 catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
                 {
                     continue;
                 }
-                if (MakeDirectoryLink(link.FullName, target)) repaired++;
+                if (MakeDirectoryLink(path, target)) repaired++;
             }
 
             var aliasesFile = Path.Combine(_runHybrid, App0AliasesFile);
-            if (File.Exists(aliasesFile))
+            if (movedAliases.Count > 0 && File.Exists(aliasesFile))
             {
-                var aliases = ReadApp0Aliases(_runHybrid);
-                var moved = aliases
-                    .Where(alias => !Directory.Exists(alias.Value))
-                    .Select(alias => (alias.Key,
-                        Target: roots.Select(root => Path.Combine(root, alias.Key)).FirstOrDefault(Directory.Exists)))
-                    .Where(alias => alias.Target != null)
-                    .ToList();
-                if (moved.Count > 0)
+                var moved = 0;
+                foreach (var alias in movedAliases)
                 {
-                    foreach (var alias in moved) aliases[alias.Key] = alias.Target!;
-                    File.WriteAllText(aliasesFile, string.Join(";", aliases.Select(a => $"/app0/{a.Key}={a.Value}")));
-                    repaired += moved.Count;
+                    var target = Path.Combine(found, alias.Key);
+                    if (!Directory.Exists(target)) continue;
+                    aliases[alias.Key] = target;
+                    moved++;
+                }
+                if (moved > 0)
+                {
+                    File.WriteAllText(aliasesFile,
+                        string.Join(";", aliases.Select(alias => $"/app0/{alias.Key}={alias.Value}")));
+                    repaired += moved;
                 }
             }
 
             return repaired;
         }
 
-        // Folders a link in app0 can point into: the dump itself, or the setup files a ZArchive was unpacked into.
-        private IEnumerable<string> DumpRoots(string? dump)
+        // Every link in app0 with the folder it stored. Directory.Exists is false for a link whose target is gone;
+        // CanOpen catches the ones .NET still reports as present.
+        private static List<(string Name, string Target, bool Usable)> ReadApp0Links(string app0)
         {
-            if (!string.IsNullOrWhiteSpace(dump) && Directory.Exists(dump)) yield return Path.GetFullPath(dump);
-            var archiveSource = Path.Combine(_root, "Build", "ZarSource");
-            if (Directory.Exists(archiveSource)) yield return archiveSource;
+            var links = new List<(string Name, string Target, bool Usable)>();
+            foreach (var link in new DirectoryInfo(app0).GetDirectories())
+            {
+                if ((link.Attributes & FileAttributes.ReparsePoint) == 0) continue;
+                var usable = Directory.Exists(link.FullName) && CanOpen(link.FullName);
+                links.Add((link.Name, ReadLinkTarget(link.FullName) ?? "", usable));
+            }
+            return links;
+        }
+
+        // Where the dump may be now, best first: the path the settings keep (and the files a ZArchive was unpacked
+        // into), the dump the links and the alias file still name, then a folder below the AstroHybrid folder that
+        // holds a dump. A candidate the player's own files name may match only some entries; one the scan finds has
+        // to match all of them, so an unrelated folder with a data directory is never linked to by mistake.
+        private IEnumerable<(string Path, bool Trusted)> CandidateDumpRoots(
+            string? dump,
+            IEnumerable<(string Name, string Target, bool Usable)> links,
+            IEnumerable<KeyValuePair<string, string>> aliases)
+        {
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var stored = new List<string>();
+            if (!string.IsNullOrWhiteSpace(dump)) stored.Add(dump!);
+            stored.Add(Path.Combine(_root, "Build", "ZarSource"));
+            foreach (var path in stored)
+            {
+                if (!Directory.Exists(path)) continue;
+                var full = Path.GetFullPath(path);
+                if (seen.Add(full)) yield return (full, true);
+            }
+
+            // A link was made as <dump>\<name> and an alias line names the same folder, so the parent of either is
+            // the dump as it was named then. The renamed-path lookup finds it again below this folder when only a
+            // folder above it changed its name.
+            var targets = links.Select(link => link.Target).Concat(aliases.Select(alias => alias.Value));
+            foreach (var target in targets)
+            {
+                if (string.IsNullOrWhiteSpace(target)) continue;
+                var folder = PortablePath.Resolve(_root, Path.GetDirectoryName(target));
+                if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder!)) continue;
+                var full = Path.GetFullPath(folder!);
+                if (seen.Add(full)) yield return (full, true);
+            }
+
+            foreach (var candidate in ShortScan(_root, 0))
+                if (seen.Add(candidate)) yield return (candidate, false);
+        }
+
+        // A folder of the AstroHybrid install that may hold the dump itself. Build, Logs and the rest never do, and
+        // the dump is at most two levels down (Desktop\AstroHybrid\_base, Desktop\AstroHybrid\dumps\Astro Bot).
+        private static readonly string[] NotDumpFolders =
+        {
+            ".git", "Build", "Logs", "Source", "Tests", "Tools", "bin", "docs", "licenses", "obj", "verification"
+        };
+
+        private static IEnumerable<string> ShortScan(string folder, int depth)
+        {
+            string[] children;
+            try
+            {
+                children = Directory.GetDirectories(folder);
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                children = Array.Empty<string>();
+            }
+
+            foreach (var child in children)
+            {
+                if (NotDumpFolders.Any(skip => skip.Equals(Path.GetFileName(child), StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                FileAttributes attributes;
+                try
+                {
+                    attributes = File.GetAttributes(child);
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                {
+                    continue;
+                }
+                if ((attributes & FileAttributes.ReparsePoint) != 0) continue;
+                if (LooksLikeDump(child)) yield return child;
+                if (depth == 0)
+                    foreach (var nested in ShortScan(child, depth + 1)) yield return nested;
+            }
+        }
+
+        // What a dump has at its top: eboot.bin and either the data folder or a standalone app0.zar.
+        private static bool LooksLikeDump(string folder)
+        {
+            return File.Exists(Path.Combine(folder, "eboot.bin")) &&
+                   (Directory.Exists(Path.Combine(folder, "data")) || File.Exists(Path.Combine(folder, "app0.zar")));
+        }
+
+        // The folder every app0 entry lives under, or null when no candidate holds enough of them to be the dump.
+        private static string? ChooseDump(IEnumerable<(string Path, bool Trusted)> candidates, List<string> names)
+        {
+            string? best = null;
+            var bestMatches = 0;
+            foreach (var candidate in candidates)
+            {
+                var matches = names.Where(name => Directory.Exists(Path.Combine(candidate.Path, name))).Count();
+                if (matches < names.Count && !candidate.Trusted) continue;
+                if (matches > bestMatches)
+                {
+                    best = candidate.Path;
+                    bestMatches = matches;
+                }
+                if (bestMatches == names.Count) break;
+            }
+            return bestMatches > 0 ? best : null;
+        }
+
+        // A link stores an absolute target in its reparse point, and that stored path is the only record of where
+        // the dump was before the folder above it was renamed: FSCTL_GET_REPARSE_POINT reads it back.
+        private const uint FileShareAll = 0x00000007;
+        private const uint OpenExisting = 3;
+        private const uint BackupSemantics = 0x02000000;
+        private const uint OpenReparsePoint = 0x00200000;
+        private const uint GetReparsePoint = 0x000900A8;
+        private const uint MountPointTag = 0xA0000003;
+        private const uint SymbolicLinkTag = 0xA000000C;
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr CreateFile(string fileName, uint desiredAccess, uint shareMode,
+            IntPtr securityAttributes, uint creationDisposition, uint flagsAndAttributes, IntPtr templateFile);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool DeviceIoControl(IntPtr device, uint ioControlCode, IntPtr inBuffer,
+            uint inBufferSize, byte[] outBuffer, uint outBufferSize, out uint bytesReturned, IntPtr overlapped);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr handle);
+
+        private static string? ReadLinkTarget(string link)
+        {
+            IntPtr handle;
+            try
+            {
+                handle = CreateFile(link, 0, FileShareAll, IntPtr.Zero, OpenExisting,
+                    BackupSemantics | OpenReparsePoint, IntPtr.Zero);
+            }
+            catch
+            {
+                return null;
+            }
+            if (handle == new IntPtr(-1)) return null;
+            try
+            {
+                // REPARSE_DATA_BUFFER is small; 16 KB is the size the documentation suggests and is never beaten
+                // here.
+                var buffer = new byte[16 * 1024];
+                if (!DeviceIoControl(handle, GetReparsePoint, IntPtr.Zero, 0, buffer, (uint)buffer.Length,
+                        out var returned, IntPtr.Zero))
+                    return null;
+                if (returned < 16) return null;
+
+                // The path buffer follows the header: a junction has no flags field, a symbolic link has one.
+                var tag = BitConverter.ToUInt32(buffer, 0);
+                int pathStart;
+                if (tag == MountPointTag) pathStart = 16;
+                else if (tag == SymbolicLinkTag) pathStart = 20;
+                else return null;
+
+                var offset = BitConverter.ToUInt16(buffer, 8);
+                var length = BitConverter.ToUInt16(buffer, 10);
+                if (length == 0 || pathStart + offset + length > returned) return null;
+                var target = Encoding.Unicode.GetString(buffer, pathStart + offset, length);
+                // The substitute name is in NT form: \??\C:\folder\name (or \\?\C:\folder\name).
+                if (target.StartsWith(@"\??\", StringComparison.Ordinal) ||
+                    target.StartsWith(@"\\?\", StringComparison.Ordinal))
+                    target = target.Substring(4);
+                return Path.IsPathRooted(target) ? target : null;
+            }
+            catch
+            {
+                return null;
+            }
+            finally
+            {
+                CloseHandle(handle);
+            }
         }
 
         private static bool MakeDirectoryLink(string link, string target)
         {
-            var parent = Path.GetDirectoryName(link) ?? ".";
-            var (code, _) = RunProcess("cmd.exe", $"/c mklink /J \"{link}\" \"{target}\"", parent);
-            if (code == 0) return true;
-            // Junctions need a local NTFS drive; a directory symbolic link also reaches a network drive.
-            var (linkCode, _) = RunProcess("cmd.exe", $"/c mklink /D \"{link}\" \"{target}\"", parent);
-            return linkCode == 0;
+            try
+            {
+                var parent = Path.GetDirectoryName(link) ?? ".";
+                var (code, _) = RunProcess("cmd.exe", $"/c mklink /J \"{link}\" \"{target}\"", parent);
+                if (code == 0) return true;
+                // Junctions need a local NTFS drive; a directory symbolic link also reaches a network drive.
+                var (linkCode, _) = RunProcess("cmd.exe", $"/c mklink /D \"{link}\" \"{target}\"", parent);
+                return linkCode == 0;
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException ||
+                                       ex is System.ComponentModel.Win32Exception || ex is InvalidOperationException)
+            {
+                // No cmd.exe at all (or no mklink): nothing was linked, and the check before Play says so.
+                return false;
+            }
         }
 
         private static bool CanOpen(string directory)

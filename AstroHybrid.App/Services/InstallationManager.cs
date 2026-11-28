@@ -58,7 +58,16 @@ namespace AstroHybrid.App.Services
                 // links at the dump where it is now and check once more.
                 try
                 {
-                    if (new GameSetup(_rootDirectory).RepairApp0Links(state.GameDumpPath) > 0)
+                    var repaired = new GameSetup(_rootDirectory).RepairApp0Links(state.GameDumpPath, out var foundDump);
+                    if (foundDump != null)
+                    {
+                        // The dump was found where the settings did not know it was (a renamed folder): keep it, so
+                        // the dump path, Repair and Play all use the folder the links were just pointed at.
+                        settings.GameDumpPath = foundDump;
+                        state.GameDumpPath = foundDump;
+                        _settingsManager.Save(settings);
+                    }
+                    if (repaired > 0)
                         usable = await VerifyInstallationAsync(state.InstallPath);
                 }
                 catch

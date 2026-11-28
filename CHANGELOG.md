@@ -13,6 +13,19 @@ being released. Add the section for a version **before** pushing the `Release: x
 
 A release fails with "Could not find an entry for … in the CHANGELOG" when the section is missing.
 
+## 1.2.35
+
+### Fixed
+
+- When the dump path in the settings cannot be worked out after a rename (the dump was renamed as well, or it
+  sits outside the AstroHybrid folder), the launcher now looks for the dump itself instead of asking for the
+  folder straight away. It reads the folder every `app0` link still stores, the folder the alias lines name, and
+  scans up to two levels of the AstroHybrid folder for a folder that holds `eboot.bin` plus `data` or
+  `app0.zar`, then points `app0` at the folder that has all of its entries. A folder that only has some of them
+  is never linked to.
+- The dump that was found is written back to the settings, so the dump path, Repair and the next start all use
+  the folder the links point at. Only when no dump can be found anywhere does the launcher ask for the folder.
+
 ## 1.2.34
 
 ### Fixed

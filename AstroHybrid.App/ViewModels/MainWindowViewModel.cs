@@ -478,8 +478,18 @@ namespace AstroHybrid.App.ViewModels
                 // When the dump is still where the settings say, point them at it instead of asking to repair.
                 try
                 {
-                    if (new GameSetup(_rootDirectory).RepairApp0Links(Settings.GameDumpPath) > 0)
+                    if (new GameSetup(_rootDirectory).RepairApp0Links(Settings.GameDumpPath, out var foundDump) > 0
+                        || foundDump != null)
+                    {
+                        // The dump was found somewhere the settings did not name: keep it, so Repair and the next
+                        // launch use the folder the links now point at.
+                        if (foundDump != null)
+                        {
+                            Settings.GameDumpPath = foundDump;
+                            _settingsManager.Save(Settings);
+                        }
                         problem = GameSetup.DescribeBrokenGameLink(System.IO.Path.Combine(_rootDirectory, "Build", "RunHybrid"));
+                    }
                 }
                 catch
                 {

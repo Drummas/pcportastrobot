@@ -59,10 +59,16 @@ namespace AstroHybrid.App.Services
             var launchSettings = new SettingsManager(_rootDirectory).Load();
 
             // The folder may have been renamed since the last setup, which leaves app0's links pointing at the old
-            // name. Point them at the dump again before the game starts (#44); --play has no dialog to repair in.
+            // name. Point them at the dump again before the game starts (#44); --play has no dialog to repair in,
+            // so the dump that was found is kept for the next start as well.
             try
             {
-                new GameSetup(_rootDirectory).RepairApp0Links(launchSettings.GameDumpPath);
+                new GameSetup(_rootDirectory).RepairApp0Links(launchSettings.GameDumpPath, out var foundDump);
+                if (foundDump != null)
+                {
+                    launchSettings.GameDumpPath = foundDump;
+                    _settingsManager.Save(launchSettings);
+                }
             }
             catch
             {
