@@ -37,6 +37,17 @@ public sealed class UpdateService
 
     private static readonly HttpClient Http = CreateClient();
 
+    private readonly string _workDirectory;
+
+    /// <summary>
+    /// Downloads and unpacks the new package inside the project's own Build/launcher folder, like the Windows
+    /// launcher does, instead of a system temp directory.
+    /// </summary>
+    public UpdateService(string root)
+    {
+        _workDirectory = Path.Combine(root, "Build", "launcher");
+    }
+
     private static HttpClient CreateClient()
     {
         var client = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
@@ -164,7 +175,9 @@ public sealed class UpdateService
                 throw new InvalidDataException("Invalid update package size");
 
             // Use a private directory for each attempt, including concurrent launcher instances.
-            temporary = Directory.CreateTempSubdirectory("astrohybrid-update-").FullName;
+            Directory.CreateDirectory(_workDirectory);
+            temporary = Path.Combine(_workDirectory, "update-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(temporary);
             var package = Path.Combine(temporary, "package");
             progress?.Invoke(0, "Starting download…");
             using (var response = await Http.GetAsync(info.Asset.Url, HttpCompletionOption.ResponseHeadersRead))

@@ -1,0 +1,310 @@
+name: Auto Release
+
+# Creates a GitHub Release when a commit message matches the release pattern, using the marketplace action
+# "Auto Release" (https://github.com/marketplace/actions/auto-release), then publishes the same assets the
+# manual process does:
+#   AstroBotPC-AstroHybrid-<version>-Windows-x64.zip              + .zip.sha256
+#   AstroBotPC-AstroHybrid-<version>-Linux-x64.tar.gz             + .tar.gz.sha256
+#
+# Release a version by pushing a commit whose message is exactly `Release: 1.2.31` (no other release gets
+# created), or by running this workflow by hand with `release` on and `version` filled in. A manual run with
+# `release` off builds and publishes nothing.
+#
+# The Windows runtime binaries come from an earlier release, so the Windows job refuses to run when Source/
+# differs between that release's tag and the commit being released (it would ship a stale kyty_gpu.dll or
+# AnyPS5 libraries). Turn on `allow_stale_runtime` to ship the older runtime anyway.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Create a GitHub Release for this commit (off = build and publish nothing)"
+        type: boolean
+        default: false
+      version:
+        description: "Version to release, e.g. 1.2.31 (required when release is on)"
+        required: false
+        default: ""
+      windows_runtime_tag:
+        description: "Release that supplies the Windows runtime binaries (empty = newest release with a Windows zip)"
+        required: false
+        default: ""
+      allow_stale_runtime:
+        description: "Ship the base release's native runtime even when Source/ changed (older kyty_gpu.dll / AnyPS5)"
+        type: boolean
+        default: false
+      regex:
+        description: "Commit-message pattern for push releases, as /pattern/flags"
+        required: false
+        default: "/^Release: #{semver}$/"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Create the release
+    runs-on: ubuntu-latest
+    outputs:
+      released: ${{ steps.tag.outputs.released }}
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # The action reads the pushed commit messages and creates the release when one matches the pattern. It
+      # needs GITHUB_TOKEN in its own environment: without it the step fails with
+      # "The GITHUB_TOKEN environment variable was not set".
+      - name: Auto-release on a matching commit message
+        id: auto
+        if: github.event_name == 'push'
+        uses: CupOfTea696/gh-action-auto-release@v1.0.2
+        with:
+          title: "AstroHybrid $semver"
+          tag: "v$semver"
+          draft: false
+          changelog: CHANGELOG.md
+          # Match the CHANGELOG heading by the bare version, so `Release: 1.2.31` and `Release: v1.2.31` both
+          # find the "## 1.2.31" section.
+          changelog-entry: "$semver"
+          regex: "${{ inputs.regex || '/^Release: #{semver}$/' }}"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      # A manual run cannot use the action (it only looks at pushed commit messages), so the release is created
+      # here instead; the body is the same CHANGELOG section the action would use.
+      - name: Create the release for a manual run
+        id: manual
+        if: github.event_name == 'workflow_dispatch' && inputs.release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          version="${VERSION#v}"
+          if [ -z "$version" ]; then
+            echo "::error::Set the 'version' input (for example 1.2.31) when 'release' is on."
+            exit 1
+          fi
+          tag="v$version"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::notice::Release $tag already exists; the build jobs will add its assets."
+          else
+            notes="${RUNNER_TEMP}/release-notes.md"
+            awk -v v="$version" '
+              !found && $0 ~ "^##[^0-9]*" v "([^0-9.]|$)" { found = 1; next }
+              found && $0 ~ "^##[[:space:]]" { exit }
+              found { print }
+            ' CHANGELOG.md > "$notes"
+            if grep -q '[^[:space:]]' "$notes"; then
+              gh release create "$tag" --title "AstroHybrid $version" --notes-file "$notes"
+            else
+              gh release create "$tag" --title "AstroHybrid $version" --generate-notes
+            fi
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      # One place that tells the build jobs which tag to publish to, for both triggers.
+      - name: Read the release tag
+        id: tag
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.auto.outputs.id }}
+          MANUAL_TAG: ${{ steps.manual.outputs.tag }}
+        run: |
+          set -euo pipefail
+          tag=""
+          if [ -n "${RELEASE_ID:-}" ]; then
+            tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq .tag_name)
+          elif [ -n "${MANUAL_TAG:-}" ]; then
+            tag="$MANUAL_TAG"
+          fi
+          if [ -z "$tag" ]; then
+            echo "released=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No release created: no commit message matched and no release was requested."
+            exit 0
+          fi
+          echo "released=true" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "::notice::Publishing $tag (${tag#v})"
+
+  linux:
+    name: Build the Linux package
+    needs: release
+    if: needs.release.outputs.released == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/build-linux.yml
+    with:
+      version: ${{ needs.release.outputs.version }}
+      release_tag: ${{ needs.release.outputs.tag }}
+
+  windows:
+    name: Build the Windows package
+    needs: release
+    if: needs.release.outputs.released == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      # Keep one token variable only: the Auto Release action needs GITHUB_TOKEN, and gh reads the same
+      # GITHUB_TOKEN for every command below (GH_TOKEN is not needed).
+      GITHUB_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.release.outputs.tag }}
+      VER: ${{ needs.release.outputs.version }}
+      RUNTIME_TAG: ${{ inputs.windows_runtime_tag }}
+      # Only for the native-runtime guard below: shipping an older runtime on purpose.
+      ALLOW_STALE_RUNTIME: ${{ inputs.allow_stale_runtime || 'false' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # The native runtime in the package (kyty_gpu.dll, the AnyPS5 libraries, the relinker) is compiled from
+      # Source/, so it only matches this commit when Source/ is unchanged since the release it is taken from.
+      # A stale runtime would otherwise ship silently inside a brand-new zip.
+      - name: Verify the runtime base is current
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:TAG
+          $base = $env:RUNTIME_TAG
+          if (-not $base) {
+            $query = '[.[] | select(.tag_name != "' + $tag + '") | select(any(.assets[]; .name | endswith("-Windows-x64.zip")))][0].tag_name'
+            $base = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=50" --jq $query
+          }
+          if (-not $base) {
+            throw 'No earlier release has a -Windows-x64.zip asset; set windows_runtime_tag.'
+          }
+
+          git fetch --force --no-tags origin "+refs/tags/${base}:refs/tags/${base}"
+          if ($LASTEXITCODE -ne 0) { throw "Could not fetch runtime base tag $base from origin" }
+          git rev-parse --verify --quiet "$base^{commit}" | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Runtime base tag $base does not exist in this repository" }
+
+          git diff --quiet "$base" HEAD -- Source/
+          $diff = $LASTEXITCODE
+          if ($diff -eq 0) {
+            Write-Host "Source/ is unchanged since $base, so its native runtime binaries are current."
+          } elseif ($diff -ne 1) {
+            throw "git diff between $base and HEAD for Source/ failed with exit code $diff"
+          } elseif ($env:ALLOW_STALE_RUNTIME -eq 'true') {
+            Write-Host "::warning::Source/ differs between $base and ${tag}: the runtime binaries taken from $base are stale. Continuing because allow_stale_runtime is on."
+          } else {
+            Write-Host "::error::Source/ differs between the runtime base $base and $tag, so $base's kyty_gpu.dll / AnyPS5 libraries no longer match this commit. Stage a current Windows package with Tools\release\make_release.ps1 on a Windows build machine and point windows_runtime_tag at its release, or re-run with allow_stale_runtime on to ship the older runtime on purpose."
+            git diff --stat "$base" HEAD -- Source/
+            exit 1
+          }
+          "BASE_RUNTIME_TAG=$base" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Add MSBuild to PATH
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Build the launcher (Release)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          msbuild AstroHybrid.App\AstroHybrid.App.csproj /t:Restore,Rebuild /p:Configuration=Release /nologo /v:minimal
+          if ($LASTEXITCODE -ne 0) { throw "msbuild failed with exit code $LASTEXITCODE" }
+
+      - name: Stage the Windows package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          # The native runtime next to the game (kyty_gpu.dll, the DLSS/FSR/Reflex runtime, the relinker, the
+          # Noto fonts and the pipeline lists) is built from the pinned upstream checkouts and the NVIDIA/AMD
+          # SDKs on a Windows build machine, not on a GitHub runner. Take the published Windows package chosen
+          # (and checked against Source/) by the previous step as the base for those files, and replace
+          # everything this repository builds.
+          $base = $env:BASE_RUNTIME_TAG
+          if (-not $base) { throw 'BASE_RUNTIME_TAG is not set: the runtime base check did not run.' }
+          Write-Host "Native runtime binaries come from release $base."
+
+          $baseDir = Join-Path $env:RUNNER_TEMP 'base'
+          $stage = Join-Path $env:RUNNER_TEMP 'stage'
+          Remove-Item -Recurse -Force $baseDir, $stage -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force $baseDir | Out-Null
+          gh release download $base --repo $env:GITHUB_REPOSITORY --pattern '*-Windows-x64.zip' --dir $baseDir
+          $baseZip = Get-ChildItem $baseDir -Filter '*-Windows-x64.zip' | Select-Object -First 1
+          Expand-Archive -LiteralPath $baseZip.FullName -DestinationPath $stage
+
+          # Everything the repository produces replaces the base copy.
+          $app = 'AstroHybrid.App\bin\Release'
+          Get-ChildItem $app -File | Where-Object { $_.Extension -in '.exe', '.dll' } |
+              Copy-Item -Destination $stage -Force
+          $config = 'AstroHybrid.App\obj\Release\AstroHybrid.exe.config'
+          if (-not (Test-Path $config)) { throw "$config is missing: the launcher build did not run" }
+          Copy-Item $config (Join-Path $stage 'AstroHybrid.exe.config') -Force
+          foreach ($f in 'Run-AstroHybrid.bat', 'Run-AstroHybrid-DLSS.bat', 'Run-AstroHybrid-FG.bat', 'recomplauncher.json', 'NOTICE') {
+            if (Test-Path $f) { Copy-Item $f $stage -Force }
+          }
+          # The Linux helper needs LF line endings; a Windows checkout has CRLF.
+          $linuxSh = 'Run-AstroHybrid-Linux.sh'
+          if (Test-Path $linuxSh) {
+            $text = [IO.File]::ReadAllText($linuxSh) -replace "`r`n", "`n"
+            [IO.File]::WriteAllText((Join-Path $stage $linuxSh), $text, (New-Object Text.UTF8Encoding $false))
+          }
+          $zstdLicense = 'licenses\ZstdSharp.license.txt'
+          if (Test-Path $zstdLicense) {
+            New-Item -ItemType Directory -Force (Join-Path $stage 'licenses') | Out-Null
+            Copy-Item $zstdLicense (Join-Path $stage 'licenses') -Force
+          }
+
+          $readme = @"
+          AstroHybrid $env:VER - Astro Bot (PPSA21567) native PC port
+          ==========================================================
+
+          You need your own decrypted PS5 dump of Astro Bot (a dump folder or standalone .zar).
+          No game files are included here.
+
+          1. Extract the zip into a new, empty folder with about 1 GB free (the game itself stays where your
+             source is). To update an existing install, use the app's Update button or extract over that folder.
+          2. Start AstroHybrid.exe. Select your dump folder or any standalone .zar and click Check source.
+             Setup builds the game for Windows in about 2 minutes; your source is only read, never changed.
+          3. The app picks the best settings for your PC once; change them on the Graphics and Controller pages.
+          4. Press Play.
+
+          Logs: Logs\hybrid-run.*.log, Logs\setup.log. Every path the launcher writes stays inside this folder,
+          so the whole folder can be moved or copied.
+
+          Source and full results log: https://github.com/imnotsharingmyname/pcportastrobot
+          Not affiliated with Sony Interactive Entertainment, Team ASOBI, NVIDIA or AMD.
+          "@
+          Set-Content -LiteralPath (Join-Path $stage 'README.txt') -Value $readme -Encoding utf8
+
+          "staged $((Get-ChildItem $stage -Recurse -File).Count) files in $stage"
+
+      - name: Package, digest and upload the Windows zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:RUNNER_TEMP 'stage'
+          $name = "AstroBotPC-AstroHybrid-$env:VER-Windows-x64.zip"
+          $out = Join-Path $env:RUNNER_TEMP $name
+          Remove-Item $out -ErrorAction SilentlyContinue
+
+          # Files at the zip's root, no wrapper folder: launchers up to 1.2.2 copy the archive's paths as they
+          # are into the install.
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [IO.Compression.ZipFile]::CreateFromDirectory($stage, $out, [IO.Compression.CompressionLevel]::Optimal, $false)
+
+          $hash = (Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToUpper()
+          [IO.File]::WriteAllText("$out.sha256", "$hash  $name`r`n", [Text.Encoding]::ASCII)
+
+          "zip {0:N1} MB, SHA256 {1}" -f ((Get-Item $out).Length / 1MB), $hash
+          gh release upload $env:TAG $out "$out.sha256" --repo $env:GITHUB_REPOSITORY --clobber
+
+      - name: Summarize the release
+        if: always() && needs.release.outputs.released == 'true'
+        shell: pwsh
+        run: |
+          "Release $env:TAG" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "Windows: AstroBotPC-AstroHybrid-$env:VER-Windows-x64.zip (+ .sha256)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append

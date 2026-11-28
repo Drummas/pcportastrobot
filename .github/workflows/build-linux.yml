@@ -11,6 +11,18 @@ on:
         description: "Package version string (e.g. 1.2.25)"
         required: false
         default: "1.2.25"
+  # Called by auto-release.yml once it created the release for a version.
+  workflow_call:
+    inputs:
+      release_tag:
+        description: "GitHub Release tag to attach the Linux tarball to (empty = do not attach)"
+        type: string
+        required: false
+        default: ""
+      version:
+        description: "Package version string (e.g. 1.2.25)"
+        type: string
+        required: true
 
 permissions:
   contents: write
@@ -213,10 +225,12 @@ jobs:
             ${{ env.ARCHIVE_NAME }}
             ${{ env.ARCHIVE_NAME }}.sha256
 
+      # gh authenticates from GITHUB_TOKEN as well as GH_TOKEN, so one variable serves the Auto Release action
+      # and every gh command of the release flow.
       - name: Attach to GitHub Release (if release_tag specified)
         if: ${{ inputs.release_tag != '' }}
         env:
-          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.release_tag }}
         run: |
           gh release upload "$TAG" "$ARCHIVE_NAME" --clobber

@@ -24,7 +24,7 @@ public partial class MainWindow : Window
     private const double WorkAreaMargin = 80;
 
     private readonly Backend _backend;
-    private readonly UpdateService _updates = new();
+    private readonly UpdateService _updates;
     private readonly AppSettings _settings;
     private readonly Dictionary<string, RadioButton> _nav;
     private readonly Dictionary<string, UserControl> _pages = new();
@@ -37,6 +37,7 @@ public partial class MainWindow : Window
         InitializeComponent();
 
         _backend = new Backend();
+        _updates = new UpdateService(_backend.Root);
         _settings = _backend.LoadSettings();
         if (string.IsNullOrWhiteSpace(_settings.GamePath) && Directory.Exists(_backend.DefaultGamePath))
         {

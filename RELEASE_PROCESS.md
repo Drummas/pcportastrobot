@@ -13,6 +13,32 @@ The launcher expects a ZIP file with the following naming convention:
 - **Size**: Must stay under 300 MiB: launchers up to 1.2.28 skip larger packages (make_release.ps1 enforces this); 1.2.29+ accept up to 2 GiB
 - **Contents**: The launcher executable (`AstroHybrid.exe`), its dependencies (DLLs, config files), and any resources
 
+## Automatic Releases (GitHub Actions)
+
+`.github/workflows/auto-release.yml` publishes a release without the manual steps below, using the marketplace
+action [Auto Release](https://github.com/marketplace/actions/auto-release):
+
+- **Trigger:** push a commit whose message is exactly `Release: x.y.z` (for example `Release: 1.2.31`), or run
+the workflow by hand with the **release** input on and **version** filled in. A manual run with **release** off
+builds and publishes nothing, and a push whose message does not match creates no release.
+- **Release body:** the section of `CHANGELOG.md` whose heading contains the version. Add it before pushing.
+- **Assets:** `AstroBotPC-AstroHybrid-x.y.z-Windows-x64.zip` (+ `.sha256`) and
+`AstroBotPC-AstroHybrid-x.y.z-Linux-x64.tar.gz` (+ `.sha256`), the same names the manual process uses. The
+launcher's updater and RecompLauncher pick the file by these names, so keep the pattern.
+- **Token:** one variable, `GITHUB_TOKEN` (`${{ github.token }}`). The Auto Release action requires it in its
+owner environment, and `gh` reads the same variable for every upload, so no `GH_TOKEN` is needed.
+- **Linux package:** built from source by `build-linux.yml`, which the workflow calls.
+- **Windows package:** the launcher, scripts and license files are built on the runner; the native runtime next
+to the game (`kyty_gpu.dll`, the DLSS/FSR/Reflex runtime, the relinker, the Noto fonts and the pipeline lists)
+is not buildable on a GitHub runner, so it comes from the base release named by **windows_runtime_tag** (default:
+the newest release that has a Windows zip).
+- **Stale-runtime guard:** the base release's native runtime was compiled from `Source/` at its tag, so the
+Windows job compares `Source/` between that tag and the commit being released and fails when they differ.
+A change under `Source/` therefore needs a package staged with `Tools\release\make_release.ps1` on a Windows
+build machine, published as a release and named with **windows_runtime_tag**. To ship the older runtime
+deliberately, run the workflow by hand with **allow_stale_runtime** on; the run then logs a warning instead of
+failing.
+
 ## Preparing a Release
 
 ### 1. Build the Launcher

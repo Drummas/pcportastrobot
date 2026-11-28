@@ -1,0 +1,33 @@
+# Changelog
+
+The Auto Release workflow (`.github/workflows/auto-release.yml`) uses the marketplace action
+"Auto Release", which takes the body of a release from the heading of this file that contains the version
+being released. Add the section for a version **before** pushing the `Release: x.y.z` commit, for example:
+
+```markdown
+## 1.2.31
+
+### Changed
+- Something players will notice.
+```
+
+A release fails with "Could not find an entry for … in the CHANGELOG" when the section is missing.
+
+## Unreleased
+
+### Changed
+
+- The launcher is portable: paths inside the AstroHybrid folder are stored relative to it in
+  `Build/astrohybrid-settings.json` and in the Linux launcher's settings, so the whole folder can be moved or
+  copied and keeps working. Absolute paths from older settings files are still read. The game dump path that
+  RecompLauncher owns stays absolute, which is the only form that tool writes it in.
+- `recomplauncher.json` hands the dump a player picks to the file the install actually has: `gameDumpPath` in
+  `Build/astrohybrid-settings.json` for the Windows launcher, `GamePath` in
+  `Build/astrohybrid-linux-settings.json` for the Linux one, so a dump chosen in RecompLauncher reaches either.
+- The launcher no longer writes outside its own folder: the Linux launcher keeps its settings in `Build/`
+  instead of `~/.config/astrohybrid`, the Linux updater downloads into `Build/launcher` instead of the system
+  temp directory, and setup no longer creates a Desktop shortcut.
+- `Auto Release` workflow: pushing a commit whose message is `Release: x.y.z` (or running the workflow by hand
+  with the `release` input on) creates the GitHub Release and publishes
+  `AstroBotPC-AstroHybrid-x.y.z-Windows-x64.zip` and `AstroBotPC-AstroHybrid-x.y.z-Linux-x64.tar.gz`, each with
+  its `.sha256`.

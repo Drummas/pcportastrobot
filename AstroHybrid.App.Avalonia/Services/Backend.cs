@@ -55,17 +55,30 @@ public sealed class AppSettings
 
 public sealed class AppSettingsStore
 {
-    private static readonly string ConfigDirectory = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "astrohybrid");
-    private static readonly string ConfigFile = System.IO.Path.Combine(ConfigDirectory, "settings.json");
+    private readonly string _root;
+    private readonly string _configDirectory;
+    private readonly string _configFile;
+
+    /// <summary>
+    /// Settings live in the project's own Build folder (next to the Windows launcher's
+    /// Build/astrohybrid-settings.json), never in the user's home: the folder stays self-contained and portable.
+    /// </summary>
+    public AppSettingsStore(string root)
+    {
+        _root = root;
+        _configDirectory = Path.Combine(root, "Build");
+        _configFile = Path.Combine(_configDirectory, "astrohybrid-linux-settings.json");
+    }
 
     public AppSettings Load()
     {
         try
         {
-            if (File.Exists(ConfigFile))
+            if (File.Exists(_configFile))
             {
-                return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(ConfigFile)) ?? new AppSettings();
+                var settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(_configFile)) ?? new AppSettings();
+                settings.GamePath = PortablePath.Resolve(_root, settings.GamePath) ?? "";
+                return settings;
             }
         }
         catch
@@ -78,12 +91,21 @@ public sealed class AppSettingsStore
 
     public void Save(AppSettings settings)
     {
-        Directory.CreateDirectory(ConfigDirectory);
-        File.WriteAllText(ConfigFile, JsonSerializer.Serialize(settings,
-            new JsonSerializerOptions { WriteIndented = true }));
+        Directory.CreateDirectory(_configDirectory);
+        var gamePath = settings.GamePath;
+        try
+        {
+            settings.GamePath = PortablePath.Store(_root, gamePath) ?? "";
+            File.WriteAllText(_configFile, JsonSerializer.Serialize(settings,
+                new JsonSerializerOptions { WriteIndented = true }));
+        }
+        finally
+        {
+            settings.GamePath = gamePath;
+        }
     }
 
-    public string ConfigPath => ConfigFile;
+    public string ConfigPath => _configFile;
 }
 
 public sealed class ProcessResult
@@ -109,7 +131,7 @@ public sealed class Backend
     private bool _stopping;
     private string _statusMessage = "Loading…";
     private bool _isBusy;
-    private readonly AppSettingsStore _store = new();
+    private readonly AppSettingsStore _store;
 
     public event Action<bool>? GameRunningChanged;
     public event Action<string>? GameOutput;
@@ -133,6 +155,7 @@ public sealed class Backend
         Root = Path.GetFullPath(root);
         Script = Path.Combine(Root, "Tools", "linux", "astrohybrid.py");
         Python = "python3";
+        _store = new AppSettingsStore(Root);
     }
 
     private string _gamePath = "";

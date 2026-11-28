@@ -16,7 +16,7 @@ public partial class HomeView : UserControl, IPageRefresh
     private readonly Backend _backend;
     private readonly AppSettings _settings;
     private readonly Action<string> _navigate;
-    private readonly UpdateService _updates = new();
+    private readonly UpdateService _updates;
     private UpdateInfo? _update;
     private bool _updateDismissed;
 
@@ -24,6 +24,7 @@ public partial class HomeView : UserControl, IPageRefresh
     {
         InitializeComponent();
         _backend = backend;
+        _updates = new UpdateService(backend.Root);
         _settings = settings;
         _navigate = navigate;
 

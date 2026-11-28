@@ -22,8 +22,14 @@
     {
       "id": "main",
       "format": "json",
-      "file": [{ "path": "{install}/Build/astrohybrid-settings.json" }],
+      "file": [{ "path": "{install}/Build/astrohybrid-settings.json", "if": "{install}/AstroHybrid.exe" }],
       "game_path": "gameDumpPath"
+    },
+    {
+      "id": "linux",
+      "format": "json",
+      "file": [{ "path": "{install}/Build/astrohybrid-linux-settings.json", "if": "{install}/AstroHybrid" }],
+      "game_path": "GamePath"
     }
   ],
   "settings": [
