@@ -10,9 +10,10 @@ name: Auto Release
 # created), or by running this workflow by hand with `release` on and `version` filled in. A manual run with
 # `release` off builds and publishes nothing.
 #
-# The Windows runtime binaries come from an earlier release, so the Windows job refuses to run when Source/
-# differs between that release's tag and the commit being released (it would ship a stale kyty_gpu.dll or
-# AnyPS5 libraries). Turn on `allow_stale_runtime` to ship the older runtime anyway.
+# The Windows runtime binaries come from an earlier release (this repository's newest Windows zip, or the upstream
+# project's when this one has none), so the Windows job refuses to run when Source/ differs between that release's
+# tag and the commit being released (it would ship a stale kyty_gpu.dll or AnyPS5 libraries). Turn on
+# `allow_stale_runtime` to ship the older runtime anyway.
 on:
   push:
     branches: [main]
@@ -28,6 +29,10 @@ on:
         default: ""
       windows_runtime_tag:
         description: "Release that supplies the Windows runtime binaries (empty = newest release with a Windows zip)"
+        required: false
+        default: ""
+      windows_runtime_repo:
+        description: "Repository holding that release (empty = this repository, then the upstream project)"
         required: false
         default: ""
       allow_stale_runtime:
@@ -160,6 +165,10 @@ jobs:
       TAG: ${{ needs.release.outputs.tag }}
       VER: ${{ needs.release.outputs.version }}
       RUNTIME_TAG: ${{ inputs.windows_runtime_tag }}
+      RUNTIME_REPO: ${{ inputs.windows_runtime_repo }}
+      # A fork publishes no package of its own at first, so its build takes the runtime from the project players
+      # install from: the launcher's updater and recomplauncher.json both read it.
+      UPSTREAM_REPO: imnotsharingmyname/pcportastrobot
       # Only for the native-runtime guard below: shipping an older runtime on purpose.
       ALLOW_STALE_RUNTIME: ${{ inputs.allow_stale_runtime || 'false' }}
     steps:
@@ -176,16 +185,30 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $tag = $env:TAG
           $base = $env:RUNTIME_TAG
+          $source = $env:RUNTIME_REPO
+          if (-not $source) { $source = $env:GITHUB_REPOSITORY }
+          $query = '[.[] | select(.tag_name != "' + $tag + '") | select(any(.assets[]; .name | endswith("-Windows-x64.zip")))][0].tag_name'
           if (-not $base) {
-            $query = '[.[] | select(.tag_name != "' + $tag + '") | select(any(.assets[]; .name | endswith("-Windows-x64.zip")))][0].tag_name'
-            $base = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=50" --jq $query
+            $base = gh api "repos/$source/releases?per_page=50" --jq $query
+            # This repository may have published no package of its own yet (a fork), while the upstream project
+            # publishes the one players install from. Its runtime binaries are still only accepted when the
+            # Source/ check below passes, so a mismatch fails instead of shipping quietly.
+            if (-not $base -and -not $env:RUNTIME_REPO) {
+              $source = $env:UPSTREAM_REPO
+              $base = gh api "repos/$source/releases?per_page=50" --jq $query
+            }
           }
           if (-not $base) {
-            throw 'No earlier release has a -Windows-x64.zip asset; set windows_runtime_tag.'
+            throw "No earlier release in $source has a -Windows-x64.zip asset; set windows_runtime_tag (and windows_runtime_repo when it is not this repository)."
           }
+          Write-Host "Native runtime base: release $base in $source"
 
-          git fetch --force --no-tags origin "+refs/tags/${base}:refs/tags/${base}"
-          if ($LASTEXITCODE -ne 0) { throw "Could not fetch runtime base tag $base from origin" }
+          if ($source -eq $env:GITHUB_REPOSITORY) {
+            git fetch --force --no-tags origin "+refs/tags/${base}:refs/tags/${base}"
+          } else {
+            git fetch --force --no-tags "https://github.com/$source.git" "+refs/tags/${base}:refs/tags/${base}"
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Could not fetch runtime base tag $base from $source" }
           git rev-parse --verify --quiet "$base^{commit}" | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "Runtime base tag $base does not exist in this repository" }
 
@@ -203,6 +226,7 @@ jobs:
             exit 1
           }
           "BASE_RUNTIME_TAG=$base" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "BASE_RUNTIME_REPO=$source" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Add MSBuild to PATH
         uses: microsoft/setup-msbuild@v2
@@ -225,14 +249,15 @@ jobs:
           # (and checked against Source/) by the previous step as the base for those files, and replace
           # everything this repository builds.
           $base = $env:BASE_RUNTIME_TAG
-          if (-not $base) { throw 'BASE_RUNTIME_TAG is not set: the runtime base check did not run.' }
-          Write-Host "Native runtime binaries come from release $base."
+          $baseRepo = $env:BASE_RUNTIME_REPO
+          if (-not $base -or -not $baseRepo) { throw 'BASE_RUNTIME_TAG / BASE_RUNTIME_REPO are not set: the runtime base check did not run.' }
+          Write-Host "Native runtime binaries come from release $base in $baseRepo."
 
           $baseDir = Join-Path $env:RUNNER_TEMP 'base'
           $stage = Join-Path $env:RUNNER_TEMP 'stage'
           Remove-Item -Recurse -Force $baseDir, $stage -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force $baseDir | Out-Null
-          gh release download $base --repo $env:GITHUB_REPOSITORY --pattern '*-Windows-x64.zip' --dir $baseDir
+          gh release download $base --repo $baseRepo --pattern '*-Windows-x64.zip' --dir $baseDir
           $baseZip = Get-ChildItem $baseDir -Filter '*-Windows-x64.zip' | Select-Object -First 1
           Expand-Archive -LiteralPath $baseZip.FullName -DestinationPath $stage
 

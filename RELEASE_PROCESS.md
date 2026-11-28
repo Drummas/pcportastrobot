@@ -31,11 +31,14 @@ owner environment, and `gh` reads the same variable for every upload, so no `GH_
 - **Windows package:** the launcher, scripts and license files are built on the runner; the native runtime next
 to the game (`kyty_gpu.dll`, the DLSS/FSR/Reflex runtime, the relinker, the Noto fonts and the pipeline lists)
 is not buildable on a GitHub runner, so it comes from the base release named by **windows_runtime_tag** (default:
-the newest release that has a Windows zip).
+the newest release in this repository that has a Windows zip, or — when this repository has published none, as a
+fork does not — the newest one in the upstream project `imnotsharingmyname/pcportastrobot`). **windows_runtime_repo**
+names a different repository to take it from.
 - **Stale-runtime guard:** the base release's native runtime was compiled from `Source/` at its tag, so the
 Windows job compares `Source/` between that tag and the commit being released and fails when they differ.
 A change under `Source/` therefore needs a package staged with `Tools\release\make_release.ps1` on a Windows
-build machine, published as a release and named with **windows_runtime_tag**. To ship the older runtime
+build machine, published as a release and named with **windows_runtime_tag**. The guard compares that tag with the
+commit being released wherever the release lives, including the upstream project. To ship the older runtime
 deliberately, run the workflow by hand with **allow_stale_runtime** on; the run then logs a warning instead of
 failing.
 
