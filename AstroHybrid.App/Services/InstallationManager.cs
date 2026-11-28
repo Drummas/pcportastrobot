@@ -49,8 +49,28 @@ namespace AstroHybrid.App.Services
             };
 
             // Check if installation exists and is valid
-            state.IsInstalled = await VerifyInstallationAsync(state.InstallPath);
-            state.IsValid = state.IsInstalled;
+            var usable = await VerifyInstallationAsync(state.InstallPath);
+            if (!usable)
+            {
+                // Renaming the folder the install sits in leaves app0's junctions pointing at the old name, and
+                // the data folder is one of those links into the dump. The install then looks incomplete, Play
+                // stays disabled, and the repair that runs before a launch never gets a chance (#44). Point the
+                // links at the dump where it is now and check once more.
+                try
+                {
+                    if (new GameSetup(_rootDirectory).RepairApp0Links(state.GameDumpPath) > 0)
+                        usable = await VerifyInstallationAsync(state.InstallPath);
+                }
+                catch
+                {
+                    // The check before Play reports what still needs the player.
+                }
+            }
+            // This page reports the build itself. A link into the dump that cannot be followed is repaired before
+            // Play, and Play asks for the dump again when it really moved away, so it must not hold the page at
+            // "not installed" and keep the player out of that repair.
+            state.IsInstalled = usable || VerifyBuild(state.InstallPath);
+            state.IsValid = usable;
 
             if (state.IsInstalled)
             {
@@ -193,37 +213,42 @@ namespace AstroHybrid.App.Services
             }
         }
 
-        public async Task<bool> VerifyInstallationAsync(string installPath)
+        // What the setup compiles into Build\RunHybrid. None of these is a link into the dump, so they are still
+        // there when the dump has moved away: an installation the player can repair, rather than a missing one.
+        private static readonly string[] BuildFiles =
+        {
+            "AstroBot.exe",
+            "kyty_gpu.dll",
+            "astrohybrid_host.dll",
+            "u59-preset.cmd",
+            "libs\\libc.prx",
+            "libs\\libkernel.prx",
+            "libs\\libScePad.prx",
+            "libs\\libSceAgc.prx",
+            "libs\\libSceAgcDriver.prx",
+            "libs\\libSceVideoOut.prx"
+        };
+
+        private static bool VerifyBuild(string installPath)
         {
             if (!Directory.Exists(installPath))
                 return false;
 
-            var requiredFiles = new[]
-            {
-                "AstroBot.exe",
-                "kyty_gpu.dll",
-                "astrohybrid_host.dll",
-                "u59-preset.cmd",
-                "libs\\libc.prx",
-                "libs\\libkernel.prx",
-                "libs\\libScePad.prx",
-                "libs\\libSceAgc.prx",
-                "libs\\libSceAgcDriver.prx",
-                "libs\\libSceVideoOut.prx"
-            };
-
-            foreach (var file in requiredFiles)
+            foreach (var file in BuildFiles)
             {
                 if (!File.Exists(Path.Combine(installPath, file)))
                     return false;
             }
 
-            // app0 alone can be a broken/incomplete dump. Streamed data lives beside it, not inside it.
-            var app0Path = Path.Combine(installPath, "app0");
-            if (!Directory.Exists(app0Path))
-                return false;
+            // app0 is a real folder; only what it links to lives in the dump.
+            return Directory.Exists(Path.Combine(installPath, "app0"));
+        }
 
-            return HasUsableDataBackend(installPath);
+        // The build plus a game folder the links into the dump can still be read through. app0 alone can be a
+        // broken/incomplete dump, so the data backend is checked too; streamed data lives beside app0, not in it.
+        public async Task<bool> VerifyInstallationAsync(string installPath)
+        {
+            return VerifyBuild(installPath) && HasUsableDataBackend(installPath);
         }
 
         private static bool HasUsableDataBackend(string installPath)

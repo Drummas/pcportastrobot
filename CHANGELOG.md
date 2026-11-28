@@ -13,6 +13,20 @@ being released. Add the section for a version **before** pushing the `Release: x
 
 A release fails with "Could not find an entry for … in the CHANGELOG" when the section is missing.
 
+## 1.2.34
+
+### Fixed
+
+- Renaming the folder no longer leaves the Installation page at "Not Ready" with an unknown size. The data
+  folder inside `Build/RunHybrid/app0` is a link into the dump as well, so a rename made the install look
+  incomplete, which disabled Play, and the link repair that runs before a launch therefore never got a chance.
+  The links are now pointed at the dump before the installation is checked, so a renamed install comes back as
+  ready on its own.
+- An installation whose own build files (the compiled game, the runtime, the libraries) are there is reported as
+  installed even while a link into the dump still has to be repaired, so Play is reachable and can repair it.
+  When the dump really moved away, Play names the link and the dump it looked for and offers to choose the dump
+  again.
+
 ## 1.2.33
 
 ### Fixed
